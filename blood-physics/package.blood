@@ -1,0 +1,9 @@
+/// RUSTYBLOOD Step 2: Finite physics safety prover (`pkg/verify`).
+Package {
+    name: "rustyblood_physics"
+    src: "src"
+    entry: "rustyblood_physics.main"
+    deps: [
+        Dep { name: "verify", source: .Blood, caps: [] }
+    ]
+}

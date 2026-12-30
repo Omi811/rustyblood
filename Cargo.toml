@@ -1,0 +1,9 @@
+[package]
+name = "rustyblood-engine"
+version = "0.2.0"
+edition = "2021"
+
+# Reuses BloodSeal's minimal crypto core: RustCrypto Ed25519 + OS CSPRNG.
+[dependencies]
+ed25519-dalek = "2"
+getrandom = "0.2"

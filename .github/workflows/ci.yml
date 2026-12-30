@@ -1,0 +1,27 @@
+name: RUSTYBLOOD CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Blood v0.0.28
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Rust physics engine tests & blueprint CLI check
+        run: |
+          cargo test
+          cargo run -- validate-blueprint --file blueprints/starter_cart.json
+          cargo run -- serve --port 0 --smoke
+      - name: Blood physics invariant prover
+        working-directory: blood-physics
+        run: |
+          blood check
+          blood test

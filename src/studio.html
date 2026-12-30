@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>RUSTYBLOOD — Soft-Body Physics & Workshop Engine</title>
+<style>
+  :root{--bg:#090b10;--sf:#12151e;--sf2:#181c28;--ln:#262d3d;--fg:#eef2f7;--mut:#8b95a7;--rust:#f97316;--red:#ef4444;--grn:#10b981;--amb:#f59e0b;--cyn:#22d3ee;--vio:#a78bfa}
+  *{box-sizing:border-box}
+  body{margin:0;background:radial-gradient(1100px 550px at 15% -10%,rgba(249,115,22,.12),transparent 58%),radial-gradient(900px 500px at 85% 0%,rgba(239,68,68,.09),transparent 55%),var(--bg);color:var(--fg);font:14px/1.5 ui-sans-serif,system-ui,sans-serif;padding:22px}
+  .wrap{max-width:1240px;margin:0 auto}
+  header{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;border-bottom:1px solid var(--ln);padding-bottom:14px;margin-bottom:16px}
+  .brand{display:flex;align-items:center;gap:12px}
+  .logo{width:40px;height:40px;border-radius:11px;background:linear-gradient(135deg,#f97316,#b91c1c);display:grid;place-items:center;font-size:19px;font-weight:800;box-shadow:0 0 26px rgba(249,115,22,.35)}
+  h1{margin:0;font-size:21px;letter-spacing:.12em}
+  .sub{font-size:12px;color:var(--mut)}
+  .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+  .badge{padding:4px 10px;border-radius:999px;font-size:11px;font-weight:700;letter-spacing:.05em;border:1px solid var(--ln);background:var(--sf)}
+  .ok{color:var(--grn);border-color:rgba(16,185,129,.45);background:rgba(16,185,129,.08)}
+  .bad{color:var(--red);border-color:rgba(239,68,68,.45);background:rgba(239,68,68,.1)}
+  .info{color:var(--cyn);border-color:rgba(34,211,238,.35);background:rgba(34,211,238,.08)}
+  .card{background:var(--sf);border:1px solid var(--ln);border-radius:14px;padding:15px 17px;margin-bottom:14px}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media(max-width:900px){.grid2{grid-template-columns:1fr}}
+  h2{margin:0 0 10px;font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:#d6deeb}
+  .btn{border:1px solid var(--ln);background:var(--sf2);color:var(--fg);border-radius:9px;padding:7px 12px;font-size:12px;font-weight:600;cursor:pointer;transition:.12s}
+  .btn:hover{border-color:#4b5563;transform:translateY(-1px)}
+  .btn.g{border-color:rgba(16,185,129,.45);color:var(--grn);background:rgba(16,185,129,.08)}
+  .btn.r{border-color:rgba(239,68,68,.45);color:var(--red);background:rgba(239,68,68,.08)}
+  .btn.a{border-color:rgba(245,158,11,.45);color:var(--amb);background:rgba(245,158,11,.08)}
+  .btn.c{border-color:rgba(34,211,238,.45);color:var(--cyn);background:rgba(34,211,238,.08)}
+  .btn.v{border-color:rgba(249,115,22,.6);color:var(--rust);background:rgba(249,115,22,.14)}
+  canvas{width:100%;height:auto;display:block;border-radius:12px;border:1px solid var(--ln);background:#07090d;cursor:grab}
+  textarea{width:100%;height:150px;background:var(--bg);color:#cbd5e1;border:1px solid var(--ln);border-radius:9px;padding:10px;font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace;resize:vertical}
+  .trace{margin-top:10px;background:var(--bg);border:1px solid var(--ln);border-radius:10px;padding:11px;font:12px/1.55 ui-monospace,Consolas,monospace;color:#cbd5e1;white-space:pre-wrap;min-height:48px}
+  table{width:100%;border-collapse:collapse;background:var(--sf);border:1px solid var(--ln);border-radius:12px;overflow:hidden}
+  th,td{padding:8px 11px;border-bottom:1px solid var(--ln);text-align:left;font-size:12px}
+  th{font-size:11px;color:var(--mut);text-transform:uppercase;background:var(--sf2)}
+  code{color:var(--cyn);font:12px ui-monospace,monospace}
+  .ev-ALLOWED,.ev-COMMITTED{color:var(--grn);font-weight:700}
+  .ev-DENIED{color:var(--red);font-weight:700}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <div class="logo">RB</div>
+      <div>
+        <h1>RUSTYBLOOD</h1>
+        <div class="sub">Soft-Body Node-Beam Physics &middot; Open Wasm Mod Workshop &middot; Powered by BloodSeal Core</div>
+      </div>
+    </div>
+    <div class="row">
+      <span class="badge info">RUST PHYSICS</span>
+      <span class="badge info">BLOOD PROVER</span>
+      <span class="badge info">WIT/WASMTIME</span>
+      <span class="badge ok" id="bChain">CHAIN: INTACT</span>
+    </div>
+  </header>
+
+  <div class="card">
+    <div class="row" style="justify-content:space-between;margin-bottom:10px">
+      <div class="row">
+        <button class="btn c" onclick="spawnPreset('buggy')">Buggy</button>
+        <button class="btn c" onclick="spawnPreset('bridge')">Bridge</button>
+        <button class="btn c" onclick="spawnPreset('tower')">Tower</button>
+        <button class="btn c" onclick="spawnPreset('wall')">Wall</button>
+        <button class="btn v" onclick="SHOCK=true">💥 Shockwave / Boost</button>
+        <button class="btn g" onclick="signCrash()">🔏 Sign Crash Receipt</button>
+      </div>
+      <div class="row">
+        <span class="sub">A/D drive · Space boost · Drag any node</span>
+        <button class="btn" onmousedown="DRIVE='left'" onmouseup="DRIVE='none'" onmouseleave="DRIVE='none'">◀ A</button>
+        <button class="btn" onmousedown="DRIVE='right'" onmouseup="DRIVE='none'" onmouseleave="DRIVE='none'">D ▶</button>
+      </div>
+    </div>
+    <canvas id="cv" width="1000" height="480"></canvas>
+    <div class="row" style="justify-content:space-between;margin-top:10px">
+      <div class="row">
+        <span class="badge info" id="phPreset">PRESET: BUGGY</span>
+        <span class="badge ok" id="phG">PEAK G: 0.0</span>
+        <span class="badge bad" id="phBroken">BROKEN: 0/0</span>
+        <span class="badge info" id="phStrain">MAX STRAIN: 0%</span>
+      </div>
+      <div class="row">
+        <button class="btn r" onclick="tamper()">⚡ Tamper Log</button>
+        <button class="btn g" onclick="restore()">↺ Restore</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="grid2">
+    <div class="card">
+      <h2>Workshop Safe Mods (Zero Disk/Net Caps)</h2>
+      <div class="row" id="safeMods" style="margin-bottom:12px">
+        <button class="btn g" data-mod="moon_gravity" onclick="toggleMod('moon_gravity')">🌙 Moon Gravity</button>
+        <button class="btn g" data-mod="turbo_torque" onclick="toggleMod('turbo_torque')">⚡ Turbo Torque</button>
+        <button class="btn g" data-mod="steel_chassis" onclick="toggleMod('steel_chassis')">🛡 Steel Chassis</button>
+        <button class="btn a" data-mod="fragile_glass" onclick="toggleMod('fragile_glass')">💎 Fragile Glass</button>
+      </div>
+      <h2>Blocked Malware &amp; Cheat Mods (BloodSeal Core)</h2>
+      <div class="row">
+        <button class="btn r" onclick="toggleMod('rogue_mod')">✕ Rogue fs-delete WIT Mod</button>
+        <button class="btn r" onclick="toggleMod('loop_mod')">✕ Infinite-Loop DoS Mod</button>
+        <button class="btn r" onclick="toggleMod('bad_blueprint')">✕ Negative-Mass Car</button>
+      </div>
+      <div class="trace" id="trace">✦ Ready — drive with A/D, slam with Space, grab nodes with mouse, or load a custom blueprint on the right.</div>
+    </div>
+
+    <div class="card">
+      <h2>Custom Workshop Blueprint Loader (Step 2)</h2>
+      <textarea id="bpJson">{
+  "name": "custom-cart",
+  "nodes": [
+    { "x": 160, "y": 410, "mass": 3.5, "wheel": true, "radius": 22 },
+    { "x": 290, "y": 410, "mass": 3.5, "wheel": true, "radius": 22 },
+    { "x": 160, "y": 350, "mass": 2.0 },
+    { "x": 290, "y": 350, "mass": 2.0 },
+    { "x": 225, "y": 292, "mass": 1.6 }
+  ],
+  "beams": [
+    { "a": 0, "b": 1, "k": 680, "max_strain": 0.42 },
+    { "a": 0, "b": 2, "k": 820, "max_strain": 0.36 },
+    { "a": 1, "b": 3, "k": 820, "max_strain": 0.36 },
+    { "a": 0, "b": 3, "k": 700, "max_strain": 0.36 },
+    { "a": 1, "b": 2, "k": 700, "max_strain": 0.36 },
+    { "a": 2, "b": 3, "k": 900, "max_strain": 0.34 },
+    { "a": 2, "b": 4, "k": 680, "max_strain": 0.24 },
+    { "a": 3, "b": 4, "k": 680, "max_strain": 0.24 }
+  ]
+}</textarea>
+      <div class="row" style="margin-top:8px">
+        <button class="btn v" onclick="loadBlueprint()">✓ Validate &amp; Spawn Blueprint</button>
+        <button class="btn r" onclick="loadBadBp()">Test Evil Blueprint (mass=-5)</button>
+      </div>
+    </div>
+  </div>
+
+  <table>
+    <thead><tr><th>Seq</th><th>Event</th><th>Detail</th><th>Hash</th></tr></thead>
+    <tbody id="tb"></tbody>
+  </table>
+</div>
+<script>
+let DRIVE="none", SHOCK=false, GRAB=null, ST=null, SPARKS=[], BUSY=false;
+const cv=document.getElementById("cv"), ctx=cv.getContext("2d");
+
+async function api(p,b){
+  const r=await fetch(p,b?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)}:{});
+  return r.json();
+}
+async function spawnPreset(preset){
+  SPARKS=[]; ST=await api("/api/preset",{preset});
+  document.getElementById("trace").textContent=`✦ Spawned ${preset} (${ST.nodes.length} nodes, ${ST.beams.length} beams)`;
+  draw(); loadLog();
+}
+async function toggleMod(mod){
+  const r=await api("/api/mod",{mod});
+  document.getElementById("trace").textContent=`✦ ${r.verdict}: ${r.detail}`;
+  ST=await api("/api/state"); draw(); loadLog();
+}
+async function signCrash(){
+  const r=await api("/api/sign_crash",{});
+  document.getElementById("trace").textContent=`✦ ${r.verdict}: ${r.detail}`;
+  loadLog();
+}
+async function loadBlueprint(){
+  const raw=document.getElementById("bpJson").value;
+  const r=await api("/api/blueprint",{raw});
+  document.getElementById("trace").textContent=`✦ ${r.verdict}: ${r.detail}`;
+  if(r.ok){ SPARKS=[]; ST=await api("/api/state"); draw(); }
+  loadLog();
+}
+async function loadBadBp(){
+  document.getElementById("bpJson").value='{"name":"hacked-car","nodes":[{"x":200,"y":300,"mass":-5}],"beams":[]}';
+  await loadBlueprint();
+}
+async function tamper(){ await api("/api/tamper",{}); loadLog(); }
+async function restore(){ await api("/api/restore",{}); loadLog(); }
+async function loadLog(){
+  const d=await api("/api/log");
+  const bc=document.getElementById("bChain");
+  bc.textContent=d.chain_ok?"CHAIN: INTACT":"CHAIN: BROKEN";
+  bc.className="badge "+(d.chain_ok?"ok":"bad");
+  const tb=document.getElementById("tb"); tb.innerHTML="";
+  for(const e of d.events.slice().reverse().slice(0,12)){
+    const tr=document.createElement("tr");
+    const c1=document.createElement("td"); c1.textContent=e.seq;
+    const c2=document.createElement("td"); const s=document.createElement("span"); s.className="ev-"+e.event; s.textContent=e.event; c2.appendChild(s);
+    const c3=document.createElement("td"); c3.textContent=e.detail;
+    const c4=document.createElement("td"); const cd=document.createElement("code"); cd.textContent=e.hash.slice(0,16)+".."; c4.appendChild(cd);
+    tr.append(c1,c2,c3,c4); tb.appendChild(tr);
+  }
+}
+
+function pt(ev){
+  const r=cv.getBoundingClientRect();
+  return {x:Math.round((ev.clientX-r.left)*(cv.width/r.width)),y:Math.round((ev.clientY-r.top)*(cv.height/r.height))};
+}
+cv.addEventListener("mousedown",ev=>{
+  if(!ST)return; const p=pt(ev); let best=-1,bd=38*38;
+  ST.nodes.forEach((n,i)=>{if(n.p)return;const d2=(n.x-p.x)**2+(n.y-p.y)**2;if(d2<bd){bd=d2;best=i;}});
+  if(best>=0){GRAB={idx:best,x:p.x,y:p.y};cv.style.cursor="grabbing";}
+});
+window.addEventListener("mousemove",ev=>{
+  if(!GRAB)return; const p=pt(ev);
+  GRAB.x=Math.max(24,Math.min(976,p.x)); GRAB.y=Math.max(20,Math.min(452,p.y));
+});
+window.addEventListener("mouseup",()=>{GRAB=null;cv.style.cursor="grab";});
+window.addEventListener("keydown",ev=>{
+  if(["INPUT","TEXTAREA"].includes(document.activeElement.tagName))return;
+  if(ev.key==="a"||ev.key==="A"||ev.key==="ArrowLeft")DRIVE="left";
+  if(ev.key==="d"||ev.key==="D"||ev.key==="ArrowRight")DRIVE="right";
+  if(ev.code==="Space"){ev.preventDefault();SHOCK=true;}
+});
+window.addEventListener("keyup",ev=>{
+  if((ev.key==="a"||ev.key==="A"||ev.key==="ArrowLeft")&&DRIVE==="left")DRIVE="none";
+  if((ev.key==="d"||ev.key==="D"||ev.key==="ArrowRight")&&DRIVE==="right")DRIVE="none";
+});
+
+function sc(s,m){const r=Math.min(1,s/Math.max(0.01,m));return r<0.45?"#10b981":r<0.78?"#f59e0b":"#ef4444";}
+function draw(){
+  if(!ST)return; const W=cv.width,H=cv.height,gy=ST.ground_y;
+  ctx.clearRect(0,0,W,H);
+  ctx.strokeStyle="rgba(38,45,61,.55)";ctx.lineWidth=1;
+  for(let x=0;x<=W;x+=40){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke();}
+  for(let y=0;y<=H;y+=40){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke();}
+  ctx.fillStyle="#12151e";ctx.fillRect(0,gy,W,H-gy);
+  ctx.strokeStyle="#f97316";ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(0,gy);ctx.lineTo(W,gy);ctx.stroke();
+  for(const b of ST.barriers){
+    ctx.fillStyle="#24161a";ctx.fillRect(b.x,b.y,b.w,b.h);
+    ctx.strokeStyle="#ef4444";ctx.lineWidth=2;ctx.strokeRect(b.x,b.y,b.w,b.h);
+  }
+  for(const b of ST.beams){
+    if(b.br)continue; const a=ST.nodes[b.a],c=ST.nodes[b.b];
+    ctx.strokeStyle=sc(b.s,b.m);ctx.lineWidth=3.2;ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(c.x,c.y);ctx.stroke();
+  }
+  if(ST.grab){const g=ST.nodes[ST.grab.idx];if(g){ctx.strokeStyle="#22d3ee";ctx.setLineDash([5,5]);ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(g.x,g.y);ctx.lineTo(ST.grab.x,ST.grab.y);ctx.stroke();ctx.setLineDash([]);}}
+  for(const n of ST.nodes){
+    if(n.w){ctx.fillStyle="#181c28";ctx.beginPath();ctx.arc(n.x,n.y,n.r,0,Math.PI*2);ctx.fill();ctx.strokeStyle="#f97316";ctx.lineWidth=4;ctx.stroke();ctx.fillStyle="#22d3ee";ctx.beginPath();ctx.arc(n.x,n.y,4.5,0,Math.PI*2);ctx.fill();}
+    else{ctx.fillStyle=n.p?"#f59e0b":"#eef2f7";ctx.beginPath();ctx.arc(n.x,n.y,n.r*0.72,0,Math.PI*2);ctx.fill();}
+  }
+  for(const sp of (ST.sparks||[])){for(let i=0;i<6;i++){const a=Math.random()*6.28,v=1.5+Math.random()*3.5;SPARKS.push({x:sp.x,y:sp.y,vx:Math.cos(a)*v,vy:Math.sin(a)*v-1.5,life:22});}}
+  SPARKS=SPARKS.filter(p=>p.life>0);
+  for(const p of SPARKS){p.x+=p.vx;p.y+=p.vy;p.vy+=0.14;p.life--;ctx.fillStyle=`rgba(251,191,36,${p.life/22})`;ctx.fillRect(p.x-2,p.y-2,4,4);}
+  document.getElementById("phPreset").textContent="PRESET: "+ST.preset.toUpperCase();
+  document.getElementById("phG").textContent="PEAK G: "+ST.peak_g.toFixed(1);
+  document.getElementById("phBroken").textContent=`BROKEN: ${ST.broken}/${ST.total_beams}`;
+  document.getElementById("phStrain").textContent=`MAX STRAIN: ${Math.round(ST.max_strain*100)}%`;
+  const mods=new Set(ST.mods||[]);
+  for(const btn of document.querySelectorAll("#safeMods [data-mod]"))btn.classList.toggle("v",mods.has(btn.dataset.mod));
+}
+
+(async()=>{ ST=await api("/api/state"); draw(); loadLog(); })();
+setInterval(async()=>{
+  if(BUSY)return; BUSY=true;
+  try{
+    const sw=SHOCK?"true":"false"; SHOCK=false;
+    const p={drive:DRIVE,shockwave:sw,grab_on:GRAB?"true":"false"};
+    if(GRAB){p.gidx=GRAB.idx;p.gx=GRAB.x;p.gy=GRAB.y;}
+    ST=await api("/api/step",p); draw();
+  }catch(_){}
+  BUSY=false;
+},34);
+</script>
+</body>
+</html>

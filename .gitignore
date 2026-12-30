@@ -1,0 +1,10 @@
+target/
+**/target/
+*.sk
+*.key
+*.pem
+*.jsonl
+*.json
+!blueprints/*.json
+.env
+.env.*

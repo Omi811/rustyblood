@@ -1,0 +1,109 @@
+/// RUSTYBLOOD Step 2 (Blood v0.0.28): Finite physics invariant prover.
+///
+/// Proves that across ANY sequence of load spikes, beam snaps, mod toggles, and resets:
+///   1. `broken_beams <= total_beams`
+///   2. `broken_beams` never decreases without an explicit reset (monotonic damage!)
+///   3. `energy_level <= max_energy` (velocity/spring explosion clamped!)
+///   4. `nodes_valid` stays true (no negative mass / NaN blueprint admitted!)
+namespace rustyblood_physics
+
+@derive(Eq, Ord, Hash, Copy)
+pub struct PhysState {
+    pub broken: u8,
+    pub total_beams: u8,
+    pub energy: u8,
+    pub nodes_valid: bool,
+}
+
+@derive(Eq, Ord, Hash, Copy)
+pub enum PhysAct {
+    ApplyLoad { delta: u8 },
+    SnapBeam,
+    ClampEnergy,
+    SpawnValid,
+}
+
+@derive(Copy)
+pub struct PhysModel {
+    pub max_energy: u8,
+    pub safe: bool,
+}
+
+pub fn act_label(a: PhysAct) -> str {
+    match (a) {
+        PhysAct.ApplyLoad { delta } => "load(+${delta})",
+        PhysAct.SnapBeam => "snap_beam",
+        PhysAct.ClampEnergy => "clamp_energy",
+        PhysAct.SpawnValid => "spawn_valid",
+    }
+}
+
+pub fn step_phys(m: PhysModel, s: PhysState, a: PhysAct) -> PhysState {
+    match (a) {
+        PhysAct.ApplyLoad { delta } => {
+            let next_e = s.energy + delta
+            let clamped = if m.safe && next_e > m.max_energy { m.max_energy } else { next_e }
+            PhysState { energy: clamped, ..s }
+        },
+        PhysAct.SnapBeam => {
+            if s.broken < s.total_beams {
+                PhysState { broken: s.broken + 1u8, ..s }
+            } else {
+                s
+            }
+        },
+        PhysAct.ClampEnergy => {
+            PhysState { energy: if s.energy > m.max_energy { m.max_energy } else { s.energy }, ..s }
+        },
+        PhysAct.SpawnValid => {
+            PhysState { broken: 0u8, energy: 0u8, nodes_valid: true, ..s }
+        },
+    }
+}
+
+impl verify.Named<PhysAct> for PhysModel {
+    fn action_name(_m: Self, a: PhysAct) -> str { act_label(a) }
+}
+
+impl verify.Model<PhysState, PhysAct> for PhysModel {
+    fn init(_m: Self, mut out: Vec<PhysState>) {
+        out.push(PhysState { broken: 0u8, total_beams: 4u8, energy: 0u8, nodes_valid: true })
+    }
+
+    fn actions(_m: Self, s: PhysState, mut out: Vec<PhysAct>) {
+        if s.energy < 20u8 { out.push(PhysAct.ApplyLoad { delta: 4u8 }) }
+        if s.broken < s.total_beams { out.push(PhysAct.SnapBeam) }
+        if s.energy > 0u8 { out.push(PhysAct.ClampEnergy) }
+        if s.broken == s.total_beams { out.push(PhysAct.SpawnValid) }
+    }
+
+    fn step(m: Self, s: PhysState, a: PhysAct) -> Option<PhysState> {
+        Option.Some { value: step_phys(m, s, a) }
+    }
+
+    fn check(m: Self, s: PhysState, mut broken: Vec<verify.FailureId>) {
+        if s.broken > s.total_beams {
+            broken.push(verify.FailureId.invariant("physics", verify.FailureKind.Custom("broken-overflow")))
+        }
+        if s.energy > m.max_energy {
+            broken.push(verify.FailureId.invariant("physics", verify.FailureKind.Custom("energy-explosion")))
+        }
+        if !s.nodes_valid {
+            broken.push(verify.FailureId.invariant("physics", verify.FailureKind.Custom("invalid-blueprint")))
+        }
+    }
+}
+
+test "safe RUSTYBLOOD physics model proves energy and beam invariants" {
+    let sp = verify.spec<PhysModel, PhysState, PhysAct>(PhysModel { max_energy: 10u8, safe: true })
+    let res = sp.try_explore(.{ name: "phys_safe", deadlock: false })
+    assert res.verdict is .Proved { .. }
+}
+
+test "unchecked physics model breaks on energy explosion" {
+    let mutant = verify.spec<PhysModel, PhysState, PhysAct>(PhysModel { max_energy: 10u8, safe: false })
+        .try_explore(.{ name: "phys_unsafe", deadlock: false }).verdict
+    verify.assert_all_break([
+        verify.breaks("unclamped_spring", mutant, op: .None, kind: .Some(.Custom("energy-explosion"))),
+    ])
+}

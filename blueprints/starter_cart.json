@@ -1,0 +1,20 @@
+{
+  "name": "starter-ramp-cart",
+  "nodes": [
+    { "x": 160, "y": 410, "mass": 3.5, "wheel": true, "radius": 22 },
+    { "x": 290, "y": 410, "mass": 3.5, "wheel": true, "radius": 22 },
+    { "x": 160, "y": 350, "mass": 2.0 },
+    { "x": 290, "y": 350, "mass": 2.0 },
+    { "x": 225, "y": 295, "mass": 1.6 }
+  ],
+  "beams": [
+    { "a": 0, "b": 1, "k": 650, "max_strain": 0.42 },
+    { "a": 0, "b": 2, "k": 820, "max_strain": 0.36 },
+    { "a": 1, "b": 3, "k": 820, "max_strain": 0.36 },
+    { "a": 0, "b": 3, "k": 700, "max_strain": 0.36 },
+    { "a": 1, "b": 2, "k": 700, "max_strain": 0.36 },
+    { "a": 2, "b": 3, "k": 900, "max_strain": 0.34 },
+    { "a": 2, "b": 4, "k": 680, "max_strain": 0.25 },
+    { "a": 3, "b": 4, "k": 680, "max_strain": 0.25 }
+  ]
+}
