@@ -4,7 +4,7 @@
 
 Separate sibling project to **[Omi811/bloodseal](https://github.com/Omi811/bloodseal)**.
 
-## What's Inside (Step 1 + Step 2)
+## What's Inside (Step 1 + Step 2 + Step 3)
 
 - **Step 1 (`src/physics.rs` + `src/studio.html`):**
   - Authoritative Rust fixed-timestep (`1/60s`, 8 sub-steps) Hooke's law springs, damping, **plastic crumpling**, **stress snapping + sparks**, solid crash barriers, and **BeamNG-style mouse node grabber**.
@@ -14,6 +14,9 @@ Separate sibling project to **[Omi811/bloodseal](https://github.com/Omi811/blood
 - **Step 2 (`blood-physics/` + `from_blueprint_json`):**
   - Real **Blood `v0.0.28`** `verify.Model` package proving bounded energy, monotonic damage, `broken <= total_beams`, and mutation check proving unclamped springs explode.
   - Live **Custom JSON Blueprint Loader & Validator** (see `blueprints/starter_cart.json`) rejecting `mass <= 0`, `NaN`/inf, `k > 2500`, self-loops, bad indices, and oversized graphs.
+- **Step 3 (`src/helium.rs` + deterministic replay in `src/physics.rs`):**
+  - **Helium Blueprint Maker:** Natural-language prompt → JSON blueprint via `gemini-helium` (`curl --config -` stdin so `GEMINI_API_KEY` stays off process argv), with honest offline templates when no key is set. Every blueprint passes `from_blueprint_json`.
+  - **Deterministic Replay Engine:** Records tick-exact inputs (drive, shockwave, rounded node grabs, mid-air mod toggles) and computes an IEEE-754 bit-exact SHA-256 state digest (`GET /api/replay`, `POST /api/replay/verify`, `verify-replay --file F`, live playback + tamper check).
 
 ## Quick Start
 

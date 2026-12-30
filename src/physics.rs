@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 use std::f64::consts::PI;
 
-use crate::core::{json_escape, parse_json};
+use crate::core::{json_escape, parse_json, sha256_hex};
 
 pub(crate) const WORLD_W: f64 = 1000.0;
 pub(crate) const GROUND_Y: f64 = 456.0;
@@ -466,7 +466,22 @@ impl PhysicsWorld {
         (snaps_this_call, peak_step_g)
     }
 
+    pub(crate) fn state_digest(&self) -> String {
+        let mut bytes = Vec::with_capacity(self.nodes.len() * 32 + self.beams.len() * 9 + 16);
+        bytes.extend_from_slice(&self.ticks.to_le_bytes());
+        bytes.extend_from_slice(&(self.broken_count as u64).to_le_bytes());
+        for n in &self.nodes {
+            for v in [n.x, n.y, n.vx, n.vy] { bytes.extend_from_slice(&v.to_bits().to_le_bytes()); }
+        }
+        for b in &self.beams {
+            bytes.extend_from_slice(&b.rest.to_bits().to_le_bytes());
+            bytes.push(u8::from(b.broken));
+        }
+        sha256_hex(&bytes)
+    }
+
     pub(crate) fn to_json(&self) -> String {
+        let digest = self.state_digest();
         let nodes_j = self.nodes.iter().map(|n| {
             format!("{{\"x\":{:.2},\"y\":{:.2},\"vx\":{:.1},\"vy\":{:.1},\"p\":{},\"w\":{},\"r\":{:.1}}}", n.x, n.y, n.vx, n.vy, n.pinned, n.wheel, n.radius)
         }).collect::<Vec<_>>().join(",");
@@ -483,10 +498,136 @@ impl PhysicsWorld {
             None => "null".into(),
         };
         format!(
-            "{{\"preset\":\"{}\",\"w\":{WORLD_W},\"ground_y\":{GROUND_Y},\"ticks\":{},\"peak_g\":{:.2},\"max_strain\":{:.3},\"broken\":{},\"total_beams\":{},\"mods\":[{mods_j}],\"grab\":{grab_j},\"nodes\":[{nodes_j}],\"beams\":[{beams_j}],\"barriers\":[{bars_j}],\"sparks\":[{sparks_j}]}}",
+            "{{\"preset\":\"{}\",\"digest\":\"{digest}\",\"w\":{WORLD_W},\"ground_y\":{GROUND_Y},\"ticks\":{},\"peak_g\":{:.2},\"max_strain\":{:.3},\"broken\":{},\"total_beams\":{},\"mods\":[{mods_j}],\"grab\":{grab_j},\"nodes\":[{nodes_j}],\"beams\":[{beams_j}],\"barriers\":[{bars_j}],\"sparks\":[{sparks_j}]}}",
             json_escape(&self.preset), self.ticks, self.peak_g, self.max_strain_seen, self.broken_count, self.beams.len()
         )
     }
+}
+
+// --- Step 3: Deterministic input-log replay recorder & verifier ---
+const MAX_REPLAY_FRAMES: usize = 600;
+
+#[derive(Clone, Debug)]
+pub(crate) struct InputFrame {
+    pub(crate) steps: usize,
+    pub(crate) drive: i32,
+    pub(crate) shockwave: bool,
+    pub(crate) grab: Option<(usize, f64, f64)>,
+    pub(crate) mod_toggle: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ReplayRecorder {
+    pub(crate) preset: String,
+    pub(crate) blueprint_raw: Option<String>,
+    pub(crate) initial_mods: BTreeSet<String>,
+    pub(crate) frames: Vec<InputFrame>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ReplayVerification {
+    pub(crate) matched: bool,
+    pub(crate) expected_digest: String,
+    pub(crate) actual_digest: String,
+    pub(crate) frames: usize,
+    pub(crate) ticks: u64,
+    pub(crate) peak_g: f64,
+    pub(crate) broken: usize,
+    pub(crate) total_beams: usize,
+}
+
+impl ReplayRecorder {
+    pub(crate) fn for_preset(preset: &str, mods: BTreeSet<String>) -> Self {
+        Self { preset: preset.into(), blueprint_raw: None, initial_mods: mods, frames: Vec::new() }
+    }
+
+    pub(crate) fn for_blueprint(name: &str, raw: &str, mods: BTreeSet<String>) -> Self {
+        Self { preset: name.into(), blueprint_raw: Some(raw.into()), initial_mods: mods, frames: Vec::new() }
+    }
+
+    pub(crate) fn record(&mut self, frame: InputFrame) {
+        // shortcut: cap replay ring at 600 frames (~20s @ 30 Hz UI poll); switch to chunked file storage for long drives.
+        if self.frames.len() < MAX_REPLAY_FRAMES {
+            self.frames.push(frame);
+        }
+    }
+
+    pub(crate) fn to_json(&self, final_digest: &str) -> String {
+        let mods_j = self.initial_mods.iter().map(|m| format!("\"{}\"", json_escape(m))).collect::<Vec<_>>().join(",");
+        let bp_field = match &self.blueprint_raw {
+            Some(r) => format!(",\"blueprint_raw\":\"{}\"", json_escape(r)),
+            None => String::new(),
+        };
+        let frames_j = self.frames.iter().map(|f| {
+            let mut extra = String::new();
+            if let Some((i, gx, gy)) = f.grab {
+                extra.push_str(&format!(",\"gi\":{i},\"gx\":{gx:.1},\"gy\":{gy:.1}"));
+            }
+            if let Some(m) = &f.mod_toggle {
+                extra.push_str(&format!(",\"mt\":\"{}\"", json_escape(m)));
+            }
+            format!("{{\"s\":{},\"d\":{},\"sw\":{}{extra}}}", f.steps, f.drive, f.shockwave)
+        }).collect::<Vec<_>>().join(",");
+        format!(
+            "{{\"version\":1,\"preset\":\"{}\"{bp_field},\"mods\":[{mods_j}],\"digest\":\"{final_digest}\",\"frames\":[{frames_j}]}}",
+            json_escape(&self.preset)
+        )
+    }
+}
+
+pub(crate) fn verify_replay_json(raw: &str) -> Result<ReplayVerification, String> {
+    let root = parse_json(raw)?;
+    let obj = root.as_obj()?;
+    let preset = obj.get("preset").ok_or("replay missing preset")?.as_str()?;
+    let expected = obj.get("digest").ok_or("replay missing digest")?.as_str()?;
+    let mut mods = BTreeSet::new();
+    if let Some(m_arr) = obj.get("mods") {
+        for mv in m_arr.as_arr()? { mods.insert(mv.as_str()?.to_owned()); }
+    }
+    let mut w = match obj.get("blueprint_raw").and_then(|v| v.as_str().ok()) {
+        Some(bp_raw) => PhysicsWorld::from_blueprint_json(bp_raw, mods)?,
+        None => PhysicsWorld::from_preset(preset, mods),
+    };
+    let f_arr = obj.get("frames").ok_or("replay missing frames")?.as_arr()?;
+    if f_arr.len() > MAX_REPLAY_FRAMES {
+        return Err(format!("replay has {} frames (max {MAX_REPLAY_FRAMES})", f_arr.len()));
+    }
+    for fv in f_arr {
+        let fm = fv.as_obj()?;
+        let steps = fm.get("s").and_then(|v| v.as_u64().ok()).unwrap_or(2).min(4) as usize;
+        if let Some(mt) = fm.get("mt").and_then(|v| v.as_str().ok()) {
+            if !w.active_mods.remove(mt) { w.active_mods.insert(mt.to_owned()); }
+        }
+        if steps == 0 { continue; }
+        let drive = fm.get("d").and_then(|v| v.as_f64().ok()).unwrap_or(0.0).round() as i32;
+        if !(-1..=1).contains(&drive) { return Err(format!("invalid drive value {drive}")); }
+        let sw = fm.get("sw").and_then(|v| v.as_bool().ok()).unwrap_or(false);
+        if let Some(gi_v) = fm.get("gi") {
+            let gi = gi_v.as_u64()? as usize;
+            let gx = fm.get("gx").ok_or("grab missing gx")?.as_f64()?;
+            let gy = fm.get("gy").ok_or("grab missing gy")?.as_f64()?;
+            if gi >= w.nodes.len() || !gx.is_finite() || !gy.is_finite() {
+                return Err("invalid grab frame".into());
+            }
+            w.grab_idx = Some(gi);
+            w.grab_x = gx;
+            w.grab_y = gy;
+        } else {
+            w.grab_idx = None;
+        }
+        w.step(steps, drive, sw);
+    }
+    let actual = w.state_digest();
+    Ok(ReplayVerification {
+        matched: crate::core::const_time_eq(&actual, expected),
+        expected_digest: expected.to_owned(),
+        actual_digest: actual,
+        frames: f_arr.len(),
+        ticks: w.ticks,
+        peak_g: w.peak_g,
+        broken: w.broken_count,
+        total_beams: w.beams.len(),
+    })
 }
 
 #[cfg(test)]
@@ -532,5 +673,27 @@ mod tests {
         assert!(PhysicsWorld::from_blueprint_json(r#"{"nodes":[{"x":100,"y":200,"mass":-5}],"beams":[]}"#, BTreeSet::new()).is_err());
         assert!(PhysicsWorld::from_blueprint_json(r#"{"nodes":[{"x":100,"y":200,"mass":2}],"beams":[{"a":0,"b":0,"k":500}]}"#, BTreeSet::new()).is_err());
         assert!(PhysicsWorld::from_blueprint_json(r#"{"nodes":[{"x":100,"y":200,"mass":2},{"x":200,"y":200,"mass":2}],"beams":[{"a":0,"b":1,"k":99999}]}"#, BTreeSet::new()).is_err());
+    }
+
+    #[test]
+    fn deterministic_replay_matches_exact_digest_and_catches_tamper() {
+        let mut w = PhysicsWorld::from_preset("buggy", BTreeSet::new());
+        let mut rec = ReplayRecorder::for_preset("buggy", BTreeSet::new());
+        for i in 0..25 {
+            let sw = i == 5;
+            let grab = if i == 10 { Some((6usize, 260.0, 260.0)) } else { None };
+            if let Some((gi, gx, gy)) = grab { w.grab_idx = Some(gi); w.grab_x = gx; w.grab_y = gy; } else { w.grab_idx = None; }
+            w.step(2, 1, sw);
+            rec.record(InputFrame { steps: 2, drive: 1, shockwave: sw, grab, mod_toggle: None });
+        }
+        let json = rec.to_json(&w.state_digest());
+        let v = verify_replay_json(&json).unwrap();
+        assert!(v.matched, "expected bit-identical replay digest");
+        assert_eq!(v.ticks, w.ticks);
+
+        let tampered = json.replacen("\"d\":1", "\"d\":0", 1);
+        let tv = verify_replay_json(&tampered).unwrap();
+        assert!(tv.matched == false);
+        assert!(verify_replay_json("{\"preset\":\"buggy\"}").is_err());
     }
 }

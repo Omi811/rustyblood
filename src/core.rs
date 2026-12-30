@@ -75,7 +75,7 @@ pub fn json_escape(s: &str) -> String {
 
 // --- UTF-8 JSON parser with signed float support ---
 #[derive(Debug, Clone)]
-pub enum Json { Str(String), Num(f64), Bool(bool), Arr(Vec<Json>), Obj(BTreeMap<String, Json>) }
+pub enum Json { Null, Str(String), Num(f64), Bool(bool), Arr(Vec<Json>), Obj(BTreeMap<String, Json>) }
 
 impl Json {
     pub fn as_str(&self) -> Result<&str, String> {
@@ -113,7 +113,25 @@ impl<'a> Parser<'a> {
             if b == b'"' { return String::from_utf8(out).map_err(|_| "invalid UTF-8".into()); }
             if b == b'\\' {
                 let esc = *self.s.get(self.i).ok_or("unterminated escape")?; self.i += 1;
-                out.push(match esc { b'"' => b'"', b'\\' => b'\\', b'/' => b'/', b'n' => b'\n', b'r' => b'\r', b't' => b'\t', _ => return Err("bad escape".into()) });
+                match esc {
+                    b'"' => out.push(b'"'),
+                    b'\\' => out.push(b'\\'),
+                    b'/' => out.push(b'/'),
+                    b'b' => out.push(0x08),
+                    b'f' => out.push(0x0c),
+                    b'n' => out.push(b'\n'),
+                    b'r' => out.push(b'\r'),
+                    b't' => out.push(b'\t'),
+                    b'u' => {
+                        let hex = self.s.get(self.i..self.i + 4).ok_or("bad \\u escape")?;
+                        let code = u32::from_str_radix(std::str::from_utf8(hex).map_err(|_| "bad \\u")?, 16).map_err(|_| "bad \\u hex")?;
+                        self.i += 4;
+                        let ch = char::from_u32(code).unwrap_or('\u{FFFD}');
+                        let mut buf = [0u8; 4];
+                        out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                    }
+                    _ => return Err("bad escape".into()),
+                }
             } else { out.push(b); }
         }
         Err("unterminated string".into())
@@ -134,6 +152,7 @@ impl<'a> Parser<'a> {
             Some(b'-' | b'0'..=b'9') => Ok(Json::Num(self.parse_num()?)),
             Some(b't') if self.s[self.i..].starts_with(b"true") => { self.i += 4; Ok(Json::Bool(true)) }
             Some(b'f') if self.s[self.i..].starts_with(b"false") => { self.i += 5; Ok(Json::Bool(false)) }
+            Some(b'n') if self.s[self.i..].starts_with(b"null") => { self.i += 4; Ok(Json::Null) }
             Some(b'[') => {
                 self.i += 1; self.ws();
                 let mut xs = Vec::new();

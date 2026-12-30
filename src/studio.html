@@ -82,12 +82,24 @@
         <span class="badge ok" id="phG">PEAK G: 0.0</span>
         <span class="badge bad" id="phBroken">BROKEN: 0/0</span>
         <span class="badge info" id="phStrain">MAX STRAIN: 0%</span>
+        <span class="badge info" id="phDigest">DIGEST: -</span>
+        <span class="badge info" id="phFrames">FRAMES: 0</span>
       </div>
       <div class="row">
         <button class="btn r" onclick="tamper()">⚡ Tamper Log</button>
         <button class="btn g" onclick="restore()">↺ Restore</button>
       </div>
     </div>
+    <div class="row" style="justify-content:space-between;margin-top:10px;padding-top:10px;border-top:1px solid var(--ln)">
+      <div class="row">
+        <button class="btn c" onclick="exportReplay()">💾 Export Replay</button>
+        <button class="btn g" onclick="verifyReplay()">✓ Verify Replay</button>
+        <button class="btn v" id="btnPlay" onclick="playReplay()">▶ Play Replay</button>
+        <button class="btn r" onclick="tamperReplay()">⚡ Tamper Frame</button>
+      </div>
+      <span class="sub" id="rpStatus">Recording live inputs (deterministic SHA-256)</span>
+    </div>
+    <textarea id="replayJson" style="height:82px;margin-top:8px" placeholder="Click 'Export Replay' to capture deterministic input frames + final SHA-256 digest..."></textarea>
   </div>
 
   <div class="grid2">
@@ -109,7 +121,13 @@
     </div>
 
     <div class="card">
-      <h2>Custom Workshop Blueprint Loader (Step 2)</h2>
+      <h2>✦ Helium Blueprint Maker &amp; Custom Loader (Step 2 + 3)</h2>
+      <div class="row" style="margin-bottom:8px">
+        <input id="aiPrompt" type="text" value="heavy armored battering ram" placeholder="Describe a contraption (rally buggy, truss bridge, tall glass tower, battering ram...)" style="flex:1;min-width:180px;background:var(--bg);color:var(--fg);border:1px solid var(--ln);border-radius:9px;padding:7px 10px;font:12px ui-sans-serif,system-ui,sans-serif" />
+        <button class="btn v" onclick="generateBp(false)">✦ Generate</button>
+        <button class="btn c" onclick="generateBp(true)">Offline Template</button>
+      </div>
+      <div class="sub" id="aiSource" style="margin-bottom:6px">Uses live <code>gemini-helium</code> if <code>GEMINI_API_KEY</code> is set; otherwise offline templates.</div>
       <textarea id="bpJson">{
   "name": "custom-cart",
   "nodes": [
@@ -143,7 +161,7 @@
   </table>
 </div>
 <script>
-let DRIVE="none", SHOCK=false, GRAB=null, ST=null, SPARKS=[], BUSY=false;
+let DRIVE="none", SHOCK=false, GRAB=null, ST=null, SPARKS=[], BUSY=false, PLAYING=false;
 const cv=document.getElementById("cv"), ctx=cv.getContext("2d");
 
 async function api(p,b){
@@ -175,6 +193,72 @@ async function loadBlueprint(){
 async function loadBadBp(){
   document.getElementById("bpJson").value='{"name":"hacked-car","nodes":[{"x":200,"y":300,"mass":-5}],"beams":[]}';
   await loadBlueprint();
+}
+async function generateBp(offline){
+  const prompt=document.getElementById("aiPrompt").value;
+  document.getElementById("aiSource").textContent="Generating blueprint...";
+  const r=await api("/api/blueprint/generate",{prompt,offline:offline?"true":"false"});
+  if(r.ok){
+    document.getElementById("bpJson").value=r.blueprint;
+    document.getElementById("aiSource").textContent=`Source: ${r.source} — click Validate & Spawn to load.`;
+  }else{
+    document.getElementById("aiSource").textContent=`Rejected: ${r.detail}`;
+  }
+  document.getElementById("trace").textContent=`✦ ${r.verdict}: ${r.detail}`;
+  loadLog();
+}
+async function exportReplay(){
+  const d=await api("/api/replay");
+  document.getElementById("replayJson").value=JSON.stringify(d);
+  document.getElementById("rpStatus").textContent=`Exported ${d.frames.length} frames · digest ${d.digest.slice(0,12)}..`;
+  document.getElementById("trace").textContent=`✦ REPLAY_EXPORTED: ${d.frames.length} frames, preset=${d.preset}, digest=${d.digest.slice(0,16)}..`;
+}
+async function verifyReplay(){
+  const raw=document.getElementById("replayJson").value.trim();
+  if(!raw){await exportReplay();}
+  const r=await api("/api/replay/verify",{raw:document.getElementById("replayJson").value});
+  document.getElementById("rpStatus").textContent=`${r.verdict}`;
+  document.getElementById("trace").textContent=`✦ ${r.verdict}: ${r.detail}`;
+  loadLog();
+}
+async function tamperReplay(){
+  if(!document.getElementById("replayJson").value.trim()){await exportReplay();}
+  try{
+    const obj=JSON.parse(document.getElementById("replayJson").value);
+    if(obj.frames&&obj.frames.length>0){
+      const f=obj.frames[0];
+      f.d=(f.d===1?0:1);
+      f.sw=!f.sw;
+      document.getElementById("replayJson").value=JSON.stringify(obj);
+      await verifyReplay();
+    }
+  }catch(e){document.getElementById("trace").textContent=`✦ REPLAY_INVALID: ${e}`;}
+}
+async function playReplay(){
+  if(PLAYING){PLAYING=false;document.getElementById("btnPlay").textContent="▶ Play Replay";return;}
+  if(!document.getElementById("replayJson").value.trim()){await exportReplay();}
+  let obj;
+  try{obj=JSON.parse(document.getElementById("replayJson").value);}catch(e){document.getElementById("trace").textContent=`✦ REPLAY_INVALID: ${e}`;return;}
+  if(!obj.frames||!obj.digest){document.getElementById("trace").textContent="✦ REPLAY_INVALID: missing frames/digest";return;}
+  PLAYING=true; SPARKS=[];
+  while(BUSY)await new Promise(res=>setTimeout(res,10));
+  document.getElementById("btnPlay").textContent="■ Stop";
+  document.getElementById("rpStatus").textContent=`Playing ${obj.frames.length} frames...`;
+  if(obj.blueprint_raw){await api("/api/blueprint",{raw:obj.blueprint_raw,mods:obj.mods||[],playback:"true"});}
+  else{await api("/api/preset",{preset:obj.preset,mods:obj.mods||[],playback:"true"});}
+  for(let i=0;i<obj.frames.length&&PLAYING;i++){
+    const f=obj.frames[i];
+    if(f.mt){await api("/api/mod",{mod:f.mt});}
+    if(f.s===0)continue;
+    const p={drive:f.d===-1?"left":f.d===1?"right":"none",shockwave:f.sw?"true":"false",grab_on:f.gi!==undefined?"true":"false",playback:"true"};
+    if(f.gi!==undefined){p.gidx=f.gi;p.gx=f.gx;p.gy=f.gy;}
+    ST=await api("/api/step",p); draw();
+    await new Promise(res=>setTimeout(res,22));
+  }
+  const ok=ST&&ST.digest===obj.digest;
+  document.getElementById("rpStatus").textContent=ok?"Live playback: BIT-EXACT MATCH":"Live playback: STOPPED/DRIFT";
+  document.getElementById("trace").textContent=ok?`✦ PLAYBACK_MATCH: live digest ${ST.digest.slice(0,16)}.. == recorded ${obj.digest.slice(0,16)}..`:`✦ PLAYBACK_MISMATCH: expected ${obj.digest.slice(0,16)}.., got ${ST?ST.digest.slice(0,16):"none"}..`;
+  PLAYING=false; document.getElementById("btnPlay").textContent="▶ Play Replay";
 }
 async function tamper(){ await api("/api/tamper",{}); loadLog(); }
 async function restore(){ await api("/api/restore",{}); loadLog(); }
@@ -248,13 +332,15 @@ function draw(){
   document.getElementById("phG").textContent="PEAK G: "+ST.peak_g.toFixed(1);
   document.getElementById("phBroken").textContent=`BROKEN: ${ST.broken}/${ST.total_beams}`;
   document.getElementById("phStrain").textContent=`MAX STRAIN: ${Math.round(ST.max_strain*100)}%`;
+  if(ST.digest)document.getElementById("phDigest").textContent="DIGEST: "+ST.digest.slice(0,8)+"..";
+  if(ST.frames!==undefined)document.getElementById("phFrames").textContent="FRAMES: "+ST.frames;
   const mods=new Set(ST.mods||[]);
   for(const btn of document.querySelectorAll("#safeMods [data-mod]"))btn.classList.toggle("v",mods.has(btn.dataset.mod));
 }
 
 (async()=>{ ST=await api("/api/state"); draw(); loadLog(); })();
 setInterval(async()=>{
-  if(BUSY)return; BUSY=true;
+  if(BUSY||PLAYING)return; BUSY=true;
   try{
     const sw=SHOCK?"true":"false"; SHOCK=false;
     const p={drive:DRIVE,shockwave:sw,grab_on:GRAB?"true":"false"};

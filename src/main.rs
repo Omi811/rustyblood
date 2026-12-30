@@ -2,6 +2,7 @@
 //! Reuses BloodSeal's core optimization/security primitives (`src/core.rs`).
 
 mod core;
+mod helium;
 mod physics;
 
 use ed25519_dalek::SigningKey;
@@ -14,7 +15,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use crate::core::{append_log, generate_keypair, json_escape, parse_json, sign_crash_receipt, verify_log};
-use crate::physics::{validate_blueprint, PhysicsWorld};
+use crate::helium::generate_blueprint;
+use crate::physics::{validate_blueprint, verify_replay_json, InputFrame, PhysicsWorld, ReplayRecorder};
 
 const STUDIO_HTML: &str = include_str!("studio.html");
 
@@ -45,7 +47,7 @@ fn find_wasmtime() -> Option<String> {
 }
 
 fn read_http(stream: &mut TcpStream) -> Option<(String, String)> {
-    const MAX_BODY: usize = 65_536;
+    const MAX_BODY: usize = 262_144;
     let mut buf = Vec::with_capacity(2048);
     let mut chunk = [0u8; 2048];
     let head_end = loop {
@@ -81,10 +83,21 @@ fn log_state_json(log_path: &Path) -> String {
     format!("{{\"chain_ok\":{chain_ok},\"events\":[{}]}}", rows.join(","))
 }
 
+fn state_with_meta(world: &PhysicsWorld, rec: &ReplayRecorder) -> String {
+    let mut s = world.to_json();
+    if s.ends_with('}') {
+        s.pop();
+        s.push_str(&format!(",\"frames\":{}}}", rec.frames.len()));
+    }
+    s
+}
+
 fn run_serve(port: u16, log_path: &Path, smoke: bool) -> Result<String, String> {
     let (sk, _pk): (SigningKey, _) = generate_keypair()?;
     let backup = log_path.with_extension("bak");
     let mut world = PhysicsWorld::from_preset("buggy", BTreeSet::new());
+    let mut rec = ReplayRecorder::for_preset("buggy", BTreeSet::new());
+    let mut recording = true;
     let wt = find_wasmtime();
     let rogue_wasm = find_sibling_asset(&["bloodseal/wasm-guest/target/rogue_component.wasm", "wasm-guest/target/rogue_component.wasm"]);
     let loop_wasm = find_sibling_asset(&["bloodseal/wasm-guest/target/loop_guest.wasm", "wasm-guest/target/loop_guest.wasm"]);
@@ -104,7 +117,44 @@ fn run_serve(port: u16, log_path: &Path, smoke: bool) -> Result<String, String> 
         } else if req.starts_with("GET /favicon.ico") {
             ("204 No Content", "text/plain", String::new())
         } else if req.starts_with("GET /api/state") {
-            ("200 OK", "application/json", world.to_json())
+            ("200 OK", "application/json", state_with_meta(&world, &rec))
+        } else if req.starts_with("GET /api/replay") {
+            ("200 OK", "application/json", rec.to_json(&world.state_digest()))
+        } else if req.starts_with("POST /api/replay/verify") {
+            let raw = parse_json(&body).ok().and_then(|j| j.as_obj().ok().and_then(|m| m.get("raw").and_then(|v| v.as_str().ok().map(str::to_owned)))).unwrap_or_default();
+            let resp = match verify_replay_json(&raw) {
+                Ok(v) if v.matched => {
+                    let msg = format!("Deterministic match: {} frames ({} ticks), peak {:.1}G, broken {}/{}, digest={}..", v.frames, v.ticks, v.peak_g, v.broken, v.total_beams, &v.actual_digest[..16]);
+                    let _ = append_log(log_path, "ALLOWED", &format!("replay_verified digest={}..", &v.actual_digest[..12]));
+                    res_json(true, "REPLAY_MATCH", &msg)
+                }
+                Ok(v) => {
+                    let msg = format!("Digest drift! expected={}.. actual={}.. ({} frames)", &v.expected_digest.chars().take(12).collect::<String>(), &v.actual_digest[..12], v.frames);
+                    let _ = append_log(log_path, "DENIED", &format!("replay_mismatch expected={}..", &v.expected_digest.chars().take(12).collect::<String>()));
+                    res_json(false, "REPLAY_MISMATCH", &msg)
+                }
+                Err(e) => {
+                    let _ = append_log(log_path, "DENIED", &format!("replay_invalid reason={e}"));
+                    res_json(false, "REPLAY_INVALID", &e)
+                }
+            };
+            ("200 OK", "application/json", resp)
+        } else if req.starts_with("POST /api/blueprint/generate") {
+            let parsed = parse_json(&body).ok();
+            let obj = parsed.as_ref().and_then(|j| j.as_obj().ok());
+            let prompt = obj.and_then(|m| m.get("prompt").and_then(|v| v.as_str().ok().map(str::to_owned))).unwrap_or_default();
+            let force_offline = obj.and_then(|m| m.get("offline").and_then(|v| v.as_str().ok())) == Some("true");
+            let resp = match generate_blueprint(&prompt, force_offline) {
+                Ok(g) => {
+                    let _ = append_log(log_path, "ALLOWED", &format!("blueprint_gen source={} {}", g.source, g.note));
+                    format!("{{\"ok\":true,\"source\":\"{}\",\"verdict\":\"BLUEPRINT_GENERATED\",\"detail\":\"{}\",\"blueprint\":\"{}\"}}", json_escape(&g.source), json_escape(&g.note), json_escape(&g.json))
+                }
+                Err(e) => {
+                    let _ = append_log(log_path, "DENIED", &format!("blueprint_gen_failed reason={e}"));
+                    res_json(false, "GENERATE_FAILED", &e)
+                }
+            };
+            ("200 OK", "application/json", resp)
         } else if req.starts_with("GET /api/log") {
             ("200 OK", "application/json", log_state_json(log_path))
         } else if req.starts_with("POST /api/step") {
@@ -114,32 +164,56 @@ fn run_serve(port: u16, log_path: &Path, smoke: bool) -> Result<String, String> 
                 "left" => -1, "right" => 1, _ => 0,
             };
             let sw = obj.and_then(|m| m.get("shockwave")).and_then(|v| v.as_str().ok()) == Some("true");
+            let mut grab = None;
             if obj.and_then(|m| m.get("grab_on")).and_then(|v| v.as_str().ok()) == Some("true") {
-                let gx = obj.and_then(|m| m.get("gx")).and_then(|v| v.as_f64().ok()).unwrap_or(500.0);
-                let gy = obj.and_then(|m| m.get("gy")).and_then(|v| v.as_f64().ok()).unwrap_or(250.0);
+                let gx = (obj.and_then(|m| m.get("gx")).and_then(|v| v.as_f64().ok()).unwrap_or(500.0) * 10.0).round() / 10.0;
+                let gy = (obj.and_then(|m| m.get("gy")).and_then(|v| v.as_f64().ok()).unwrap_or(250.0) * 10.0).round() / 10.0;
                 if let Some(i) = obj.and_then(|m| m.get("gidx")).and_then(|v| v.as_u64().ok()).map(|n| n as usize) {
-                    if i < world.nodes.len() { world.grab_idx = Some(i); world.grab_x = gx; world.grab_y = gy; }
+                    if i < world.nodes.len() { world.grab_idx = Some(i); world.grab_x = gx; world.grab_y = gy; grab = Some((i, gx, gy)); }
                 }
             } else { world.grab_idx = None; }
+            let playback = obj.and_then(|m| m.get("playback")).and_then(|v| v.as_str().ok()) == Some("true");
             let (snaps, g) = world.step(2, drive, sw);
+            if recording && !playback {
+                rec.record(InputFrame { steps: 2, drive, shockwave: sw, grab, mod_toggle: None });
+            }
             if snaps > 0 && world.ticks >= world.last_crash_logged_tick + 20 {
                 world.last_crash_logged_tick = world.ticks;
                 let _ = append_log(log_path, "ALLOWED", &format!("beam_snap preset={} broken={} peak_g={:.1}", world.preset, world.broken_count, g.max(world.peak_g)));
             }
-            ("200 OK", "application/json", world.to_json())
+            ("200 OK", "application/json", state_with_meta(&world, &rec))
         } else if req.starts_with("POST /api/preset") {
-            let p = parse_json(&body).ok().and_then(|j| j.as_obj().ok().and_then(|m| m.get("preset").and_then(|v| v.as_str().ok().map(str::to_owned)))).unwrap_or_else(|| "buggy".into());
-            let mods = world.active_mods.clone();
-            world = PhysicsWorld::from_preset(&p, mods);
-            let _ = append_log(log_path, "ALLOWED", &format!("spawn preset={} nodes={} beams={}", world.preset, world.nodes.len(), world.beams.len()));
-            ("200 OK", "application/json", world.to_json())
+            let parsed = parse_json(&body).ok();
+            let obj = parsed.as_ref().and_then(|j| j.as_obj().ok());
+            let p = obj.and_then(|m| m.get("preset").and_then(|v| v.as_str().ok().map(str::to_owned))).unwrap_or_else(|| "buggy".into());
+            let playback = obj.and_then(|m| m.get("playback")).and_then(|v| v.as_str().ok()) == Some("true");
+            let mods = if let Some(m_arr) = obj.and_then(|m| m.get("mods")).and_then(|v| v.as_arr().ok()) {
+                m_arr.iter().filter_map(|v| v.as_str().ok().map(str::to_owned)).collect()
+            } else { world.active_mods.clone() };
+            world = PhysicsWorld::from_preset(&p, mods.clone());
+            recording = !playback;
+            if !playback {
+                rec = ReplayRecorder::for_preset(&world.preset, mods);
+                let _ = append_log(log_path, "ALLOWED", &format!("spawn preset={} nodes={} beams={}", world.preset, world.nodes.len(), world.beams.len()));
+            }
+            ("200 OK", "application/json", state_with_meta(&world, &rec))
         } else if req.starts_with("POST /api/blueprint") {
-            let raw_bp = parse_json(&body).ok().and_then(|j| j.as_obj().ok().and_then(|m| m.get("raw").and_then(|v| v.as_str().ok().map(str::to_owned)))).unwrap_or_default();
-            match PhysicsWorld::from_blueprint_json(&raw_bp, world.active_mods.clone()) {
+            let parsed = parse_json(&body).ok();
+            let obj = parsed.as_ref().and_then(|j| j.as_obj().ok());
+            let raw_bp = obj.and_then(|m| m.get("raw").and_then(|v| v.as_str().ok().map(str::to_owned))).unwrap_or_default();
+            let playback = obj.and_then(|m| m.get("playback")).and_then(|v| v.as_str().ok()) == Some("true");
+            let mods = if let Some(m_arr) = obj.and_then(|m| m.get("mods")).and_then(|v| v.as_arr().ok()) {
+                m_arr.iter().filter_map(|v| v.as_str().ok().map(str::to_owned)).collect()
+            } else { world.active_mods.clone() };
+            match PhysicsWorld::from_blueprint_json(&raw_bp, mods.clone()) {
                 Ok(next) => {
                     let msg = format!("Loaded `{}` ({} nodes, {} beams)", next.preset, next.nodes.len(), next.beams.len());
+                    recording = !playback;
+                    if !playback {
+                        rec = ReplayRecorder::for_blueprint(&next.preset, &raw_bp, mods);
+                        let _ = append_log(log_path, "ALLOWED", &format!("blueprint_loaded {msg}"));
+                    }
                     world = next;
-                    let _ = append_log(log_path, "ALLOWED", &format!("blueprint_loaded {msg}"));
                     ("200 OK", "application/json", res_json(true, "BLUEPRINT_LOADED", &msg))
                 }
                 Err(e) => {
@@ -151,6 +225,9 @@ fn run_serve(port: u16, log_path: &Path, smoke: bool) -> Result<String, String> 
             let mod_id = parse_json(&body).ok().and_then(|j| j.as_obj().ok().and_then(|m| m.get("mod").and_then(|v| v.as_str().ok().map(str::to_owned)))).unwrap_or_default();
             let resp = match mod_id.as_str() {
                 "moon_gravity" | "turbo_torque" | "steel_chassis" | "fragile_glass" => {
+                    if recording {
+                        rec.record(InputFrame { steps: 0, drive: 0, shockwave: false, grab: None, mod_toggle: Some(mod_id.clone()) });
+                    }
                     if world.active_mods.remove(&mod_id) {
                         let _ = append_log(log_path, "ALLOWED", &format!("mod_off={mod_id}"));
                         res_json(true, "MOD_DISABLED", &format!("Disabled `{mod_id}`."))
@@ -230,8 +307,17 @@ fn main() -> ExitCode {
             let w = PhysicsWorld::from_blueprint_json(&raw, BTreeSet::new())?;
             Ok(format!("BLUEPRINT_OK name={} nodes={} beams={}", w.preset, w.nodes.len(), w.beams.len()))
         }),
+        Some("verify-replay") => flag(&args, "--file").and_then(|f| {
+            let raw = fs::read_to_string(f).map_err(|e| e.to_string())?;
+            let v = verify_replay_json(&raw)?;
+            if v.matched {
+                Ok(format!("REPLAY_OK frames={} ticks={} digest={}", v.frames, v.ticks, v.actual_digest))
+            } else {
+                Err(format!("REPLAY_MISMATCH expected={} actual={}", v.expected_digest, v.actual_digest))
+            }
+        }),
         Some("verify-log") => flag(&args, "--log").and_then(|l| verify_log(Path::new(l)).map(|n| format!("LOG_OK entries={n}"))),
-        _ => Err("usage: rustyblood-engine <serve [--port 7878] [--smoke]|validate-blueprint --file F|verify-log --log L>".into()),
+        _ => Err("usage: rustyblood-engine <serve [--port 7878] [--smoke]|validate-blueprint --file F|verify-replay --file F|verify-log --log L>".into()),
     };
     match res {
         Ok(m) => { println!("{m}"); ExitCode::SUCCESS }
