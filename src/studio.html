@@ -97,7 +97,12 @@
         <button class="btn v" id="btnPlay" onclick="playReplay()">▶ Play Replay</button>
         <button class="btn r" onclick="tamperReplay()">⚡ Tamper Frame</button>
       </div>
-      <span class="sub" id="rpStatus">Recording live inputs (deterministic SHA-256)</span>
+      <div class="row">
+        <span class="sub">--at</span>
+        <input id="rpScrub" type="range" min="0" max="0" value="0" style="width:120px" oninput="scrubReplay(this.value)" />
+        <input id="rpSet" type="text" placeholder="--set gravity=170,torque=2.2" style="width:190px;background:var(--bg);color:var(--fg);border:1px solid var(--ln);border-radius:8px;padding:5px 8px;font:11px ui-monospace,monospace" />
+        <span class="sub" id="rpStatus">Recording live inputs (deterministic SHA-256)</span>
+      </div>
     </div>
     <textarea id="replayJson" style="height:82px;margin-top:8px" placeholder="Click 'Export Replay' to capture deterministic input frames + final SHA-256 digest..."></textarea>
   </div>
@@ -210,8 +215,22 @@ async function generateBp(offline){
 async function exportReplay(){
   const d=await api("/api/replay");
   document.getElementById("replayJson").value=JSON.stringify(d);
+  const sc=document.getElementById("rpScrub"); sc.max=String(d.frames.length); sc.value=String(d.frames.length);
   document.getElementById("rpStatus").textContent=`Exported ${d.frames.length} frames · digest ${d.digest.slice(0,12)}..`;
   document.getElementById("trace").textContent=`✦ REPLAY_EXPORTED: ${d.frames.length} frames, preset=${d.preset}, digest=${d.digest.slice(0,16)}..`;
+}
+async function scrubReplay(val){
+  const raw=document.getElementById("replayJson").value.trim();
+  if(!raw)return;
+  const setStr=document.getElementById("rpSet").value.trim();
+  const r=await api("/api/replay/at",{raw,at:parseInt(val,10)||0,set:setStr});
+  if(r.ok){
+    ST=r.state; PLAYING=false; document.getElementById("btnPlay").textContent="▶ Play Replay";
+    document.getElementById("rpStatus").textContent=`--at ${r.frame}/${r.total_frames}`+(setStr?` · --set ${setStr}`:"");
+    draw();
+  }else{
+    document.getElementById("trace").textContent=`✦ ${r.verdict}: ${r.detail}`;
+  }
 }
 async function verifyReplay(){
   const raw=document.getElementById("replayJson").value.trim();

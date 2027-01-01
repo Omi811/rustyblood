@@ -16,7 +16,7 @@ use std::process::{Command, ExitCode};
 
 use crate::core::{append_log, generate_keypair, json_escape, parse_json, sign_crash_receipt, verify_log};
 use crate::helium::generate_blueprint;
-use crate::physics::{validate_blueprint, verify_replay_json, InputFrame, PhysicsWorld, ReplayRecorder};
+use crate::physics::{snapshot_preset_at, snapshot_replay_at, validate_blueprint, verify_replay_json, InputFrame, PhysicsWorld, ReplayRecorder, SimOverrides};
 
 const STUDIO_HTML: &str = include_str!("studio.html");
 
@@ -120,6 +120,31 @@ fn run_serve(port: u16, log_path: &Path, smoke: bool) -> Result<String, String> 
             ("200 OK", "application/json", state_with_meta(&world, &rec))
         } else if req.starts_with("GET /api/replay") {
             ("200 OK", "application/json", rec.to_json(&world.state_digest()))
+        } else if req.starts_with("POST /api/replay/at") {
+            let parsed = parse_json(&body).ok();
+            let obj = parsed.as_ref().and_then(|j| j.as_obj().ok());
+            let raw = obj.and_then(|m| m.get("raw").and_then(|v| v.as_str().ok().map(str::to_owned))).unwrap_or_default();
+            let at = obj.and_then(|m| m.get("at").and_then(|v| v.as_u64().ok())).unwrap_or(0) as usize;
+            let mut ov = SimOverrides::default();
+            let mut ov_err = None;
+            if let Some(s) = obj.and_then(|m| m.get("set").and_then(|v| v.as_str().ok())) {
+                for tok in s.split(',').map(str::trim).filter(|x| !x.is_empty()) {
+                    if let Err(e) = ov.apply_kv(tok) { ov_err = Some(e); break; }
+                }
+            }
+            if let Some(e) = ov_err {
+                ("400 Bad Request", "application/json", res_json(false, "BAD_OVERRIDE", &e))
+            } else {
+                match snapshot_replay_at(&raw, at, ov) {
+                    Ok((snap, clamped, total)) => {
+                        recording = false;
+                        world = snap;
+                        let out = format!("{{\"ok\":true,\"frame\":{clamped},\"total_frames\":{total},\"state\":{}}}", world.to_json());
+                        ("200 OK", "application/json", out)
+                    }
+                    Err(e) => ("400 Bad Request", "application/json", res_json(false, "REPLAY_INVALID", &e)),
+                }
+            }
         } else if req.starts_with("POST /api/replay/verify") {
             let raw = parse_json(&body).ok().and_then(|j| j.as_obj().ok().and_then(|m| m.get("raw").and_then(|v| v.as_str().ok().map(str::to_owned)))).unwrap_or_default();
             let resp = match verify_replay_json(&raw) {
@@ -316,8 +341,29 @@ fn main() -> ExitCode {
                 Err(format!("REPLAY_MISMATCH expected={} actual={}", v.expected_digest, v.actual_digest))
             }
         }),
+        Some("snapshot") => (|| -> Result<String, String> {
+            let at: usize = args.windows(2).find(|w| w[0] == "--at").and_then(|w| w[1].parse::<usize>().ok()).unwrap_or(0);
+            let mut ov = SimOverrides::default();
+            for pair in args.windows(2).filter(|w| w[0] == "--set") { ov.apply_kv(&pair[1])?; }
+            let (w, frame, total) = if let Some(f) = args.windows(2).find(|w| w[0] == "--file").map(|w| w[1].as_str()) {
+                let raw = fs::read_to_string(f).map_err(|e| e.to_string())?;
+                snapshot_replay_at(&raw, at, ov.clone())?
+            } else {
+                let preset = args.windows(2).find(|w| w[0] == "--preset").map(|w| w[1].as_str()).unwrap_or("buggy");
+                (snapshot_preset_at(preset, BTreeSet::new(), at, ov.clone()), at, at)
+            };
+            let mut svg_note = String::new();
+            if let Some(svg_path) = args.windows(2).find(|w| w[0] == "--svg").map(|w| w[1].as_str()) {
+                fs::write(svg_path, w.to_svg(frame, total)).map_err(|e| e.to_string())?;
+                svg_note = format!(",\"svg\":\"{}\"", json_escape(svg_path));
+            }
+            Ok(format!(
+                "{{\"ok\":true,\"preset\":\"{}\",\"frame\":{frame},\"total_frames\":{total},\"ticks\":{},\"peak_g\":{:.2},\"broken\":{},\"total_beams\":{},\"digest\":\"{}\",\"overrides\":\"{}\"{svg_note}}}",
+                json_escape(&w.preset), w.ticks, w.peak_g, w.broken_count, w.beams.len(), w.state_digest(), json_escape(&ov.summary())
+            ))
+        })(),
         Some("verify-log") => flag(&args, "--log").and_then(|l| verify_log(Path::new(l)).map(|n| format!("LOG_OK entries={n}"))),
-        _ => Err("usage: rustyblood-engine <serve [--port 7878] [--smoke]|validate-blueprint --file F|verify-replay --file F|verify-log --log L>".into()),
+        _ => Err("usage: rustyblood-engine <serve [--port 7878] [--smoke]|validate-blueprint --file F|verify-replay --file F|snapshot [--file R|--preset P] --at N [--set k=v] [--svg out.svg]|verify-log --log L>".into()),
     };
     match res {
         Ok(m) => { println!("{m}"); ExitCode::SUCCESS }

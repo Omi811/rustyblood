@@ -55,6 +55,59 @@ pub(crate) struct Spark {
     pub(crate) y: f64,
 }
 
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SimOverrides {
+    pub(crate) gravity: Option<f64>,
+    pub(crate) torque_mult: Option<f64>,
+    pub(crate) strain_mult: Option<f64>,
+    pub(crate) shockwave_at: Option<usize>,
+    pub(crate) drive_override: Option<i32>,
+}
+
+impl SimOverrides {
+    pub(crate) fn apply_kv(&mut self, kv: &str) -> Result<(), String> {
+        let (k, v) = kv.split_once('=').ok_or_else(|| format!("bad --set `{kv}` (expected key=value)"))?;
+        match k.trim() {
+            "gravity" => {
+                let g: f64 = v.trim().parse().map_err(|e| format!("bad gravity: {e}"))?;
+                if !g.is_finite() || !(10.0..=2000.0).contains(&g) { return Err(format!("gravity {g} out of range (10..=2000)")); }
+                self.gravity = Some(g);
+            }
+            "torque" => {
+                let t: f64 = v.trim().parse().map_err(|e| format!("bad torque: {e}"))?;
+                if !t.is_finite() || !(0.1..=10.0).contains(&t) { return Err(format!("torque {t} out of range (0.1..=10.0)")); }
+                self.torque_mult = Some(t);
+            }
+            "strain_mult" => {
+                let s: f64 = v.trim().parse().map_err(|e| format!("bad strain_mult: {e}"))?;
+                if !s.is_finite() || !(0.1..=5.0).contains(&s) { return Err(format!("strain_mult {s} out of range (0.1..=5.0)")); }
+                self.strain_mult = Some(s);
+            }
+            "shockwave_at" => {
+                let f: usize = v.trim().parse().map_err(|e| format!("bad shockwave_at: {e}"))?;
+                self.shockwave_at = Some(f.min(MAX_REPLAY_FRAMES));
+            }
+            "drive" => {
+                let d: i32 = v.trim().parse().map_err(|e| format!("bad drive: {e}"))?;
+                if !(-1..=1).contains(&d) { return Err(format!("drive {d} out of range (-1..=1)")); }
+                self.drive_override = Some(d);
+            }
+            other => return Err(format!("unknown --set key `{other}` (use gravity|torque|strain_mult|shockwave_at|drive)")),
+        }
+        Ok(())
+    }
+
+    pub(crate) fn summary(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(g) = self.gravity { parts.push(format!("gravity={g:.1}")); }
+        if let Some(t) = self.torque_mult { parts.push(format!("torque={t:.2}")); }
+        if let Some(s) = self.strain_mult { parts.push(format!("strain_mult={s:.2}")); }
+        if let Some(f) = self.shockwave_at { parts.push(format!("shockwave_at={f}")); }
+        if let Some(d) = self.drive_override { parts.push(format!("drive={d}")); }
+        if parts.is_empty() { "none".into() } else { parts.join(",") }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct PhysicsWorld {
     pub(crate) preset: String,
@@ -62,6 +115,7 @@ pub(crate) struct PhysicsWorld {
     pub(crate) beams: Vec<Beam>,
     pub(crate) barriers: Vec<Barrier>,
     pub(crate) active_mods: BTreeSet<String>,
+    pub(crate) overrides: SimOverrides,
     pub(crate) ticks: u64,
     pub(crate) peak_g: f64,
     pub(crate) max_strain_seen: f64,
@@ -149,7 +203,7 @@ impl PhysicsWorld {
         if beams.is_empty() { validate_blueprint(nodes.len(), 0, min_mass, 1.0)?; }
         let barriers = vec![Barrier { x: 800.0, y: 310.0, w: 66.0, h: 146.0 }];
         Ok(Self {
-            preset: name.into(), nodes, beams, barriers, active_mods: mods,
+            preset: name.into(), nodes, beams, barriers, active_mods: mods, overrides: SimOverrides::default(),
             ticks: 0, peak_g: 0.0, max_strain_seen: 0.0, broken_count: 0,
             recent_snaps: Vec::new(), grab_idx: None, grab_x: 0.0, grab_y: 0.0, last_crash_logged_tick: 0,
         })
@@ -275,6 +329,7 @@ impl PhysicsWorld {
             beams,
             barriers,
             active_mods: mods,
+            overrides: SimOverrides::default(),
             ticks: 0,
             peak_g: 0.0,
             max_strain_seen: 0.0,
@@ -288,15 +343,15 @@ impl PhysicsWorld {
     }
 
     pub(crate) fn step(&mut self, steps: usize, drive: i32, shockwave: bool) -> (usize, f64) {
-        let gravity = if self.active_mods.contains("moon_gravity") { 170.0 } else { 580.0 };
-        let torque_mult = if self.active_mods.contains("turbo_torque") { 2.4 } else { 1.0 };
-        let strain_mult = if self.active_mods.contains("steel_chassis") {
+        let gravity = self.overrides.gravity.unwrap_or(if self.active_mods.contains("moon_gravity") { 170.0 } else { 580.0 });
+        let torque_mult = self.overrides.torque_mult.unwrap_or(if self.active_mods.contains("turbo_torque") { 2.4 } else { 1.0 });
+        let strain_mult = self.overrides.strain_mult.unwrap_or(if self.active_mods.contains("steel_chassis") {
             1.95
         } else if self.active_mods.contains("fragile_glass") {
             0.42
         } else {
             1.0
-        };
+        });
 
         let mut snaps_this_call = 0usize;
         let mut peak_step_g = 0.0f64;
@@ -480,6 +535,74 @@ impl PhysicsWorld {
         sha256_hex(&bytes)
     }
 
+    pub(crate) fn to_svg(&self, frame: usize, total_frames: usize) -> String {
+        let digest = self.state_digest();
+        let mut s = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1000 480\" width=\"1000\" height=\"480\">\n\
+             <rect width=\"1000\" height=\"480\" fill=\"#07090d\"/>\n"
+        );
+        for x in (0..=1000).step_by(40) {
+            s.push_str(&format!("<line x1=\"{x}\" y1=\"0\" x2=\"{x}\" y2=\"480\" stroke=\"#1b2130\" stroke-width=\"1\"/>"));
+        }
+        for y in (0..=480).step_by(40) {
+            s.push_str(&format!("<line x1=\"0\" y1=\"{y}\" x2=\"1000\" y2=\"{y}\" stroke=\"#1b2130\" stroke-width=\"1\"/>"));
+        }
+        s.push_str(&format!(
+            "<rect x=\"0\" y=\"{GROUND_Y}\" width=\"1000\" height=\"{}\" fill=\"#12151e\"/>\
+             <line x1=\"0\" y1=\"{GROUND_Y}\" x2=\"1000\" y2=\"{GROUND_Y}\" stroke=\"#f97316\" stroke-width=\"2\"/>\n",
+            480.0 - GROUND_Y
+        ));
+        for bar in &self.barriers {
+            s.push_str(&format!(
+                "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" fill=\"#24161a\" stroke=\"#ef4444\" stroke-width=\"2\"/>\n",
+                bar.x, bar.y, bar.w, bar.h
+            ));
+        }
+        for b in &self.beams {
+            let a = &self.nodes[b.a];
+            let c = &self.nodes[b.b];
+            if b.broken {
+                s.push_str(&format!(
+                    "<line x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"#ef4444\" stroke-opacity=\"0.35\" stroke-dasharray=\"5 5\" stroke-width=\"1.5\"/>\n",
+                    a.x, a.y, c.x, c.y
+                ));
+            } else {
+                let r = (b.strain / b.max_strain.max(0.01)).clamp(0.0, 1.0);
+                let col = if r < 0.45 { "#10b981" } else if r < 0.78 { "#f59e0b" } else { "#ef4444" };
+                s.push_str(&format!(
+                    "<line x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"{col}\" stroke-width=\"3.2\" stroke-linecap=\"round\"/>\n",
+                    a.x, a.y, c.x, c.y
+                ));
+            }
+        }
+        for n in &self.nodes {
+            if n.wheel {
+                s.push_str(&format!(
+                    "<circle cx=\"{:.1}\" cy=\"{:.1}\" r=\"{:.1}\" fill=\"#181c28\" stroke=\"#f97316\" stroke-width=\"4\"/>\
+                     <circle cx=\"{:.1}\" cy=\"{:.1}\" r=\"4.5\" fill=\"#22d3ee\"/>\n",
+                    n.x, n.y, n.radius, n.x, n.y
+                ));
+            } else {
+                let col = if n.pinned { "#f59e0b" } else { "#eef2f7" };
+                s.push_str(&format!(
+                    "<circle cx=\"{:.1}\" cy=\"{:.1}\" r=\"{:.1}\" fill=\"{col}\"/>\n",
+                    n.x, n.y, n.radius * 0.72
+                ));
+            }
+        }
+        let ov = self.overrides.summary();
+        let hud = format!(
+            "RUSTYBLOOD  |  preset={}  |  frame={}/{}  |  ticks={}  |  peak={:.1}G  |  broken={}/{}  |  digest={}..  |  set={}",
+            self.preset, frame, total_frames, self.ticks, self.peak_g, self.broken_count, self.beams.len(), &digest[..12], ov
+        );
+        let safe_hud = hud.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        s.push_str(&format!(
+            "<rect x=\"14\" y=\"12\" width=\"972\" height=\"32\" rx=\"8\" fill=\"#12151e\" fill-opacity=\"0.92\" stroke=\"#262d3d\"/>\
+             <text x=\"26\" y=\"32\" fill=\"#eef2f7\" font-family=\"ui-monospace,Consolas,monospace\" font-size=\"12\">{safe_hud}</text>\n</svg>\n"
+        ));
+        s
+    }
+
     pub(crate) fn to_json(&self) -> String {
         let digest = self.state_digest();
         let nodes_j = self.nodes.iter().map(|n| {
@@ -573,6 +696,65 @@ impl ReplayRecorder {
             json_escape(&self.preset)
         )
     }
+}
+
+pub(crate) fn snapshot_preset_at(preset: &str, mods: BTreeSet<String>, at_frame: usize, ov: SimOverrides) -> PhysicsWorld {
+    let target = at_frame.min(MAX_REPLAY_FRAMES);
+    let mut w = PhysicsWorld::from_preset(preset, mods);
+    let drive = ov.drive_override.unwrap_or(0);
+    let sw_at = ov.shockwave_at;
+    w.overrides = ov;
+    for i in 0..target {
+        w.step(2, drive, sw_at == Some(i));
+    }
+    w
+}
+
+pub(crate) fn snapshot_replay_at(raw: &str, at_frame: usize, ov: SimOverrides) -> Result<(PhysicsWorld, usize, usize), String> {
+    let root = parse_json(raw)?;
+    let obj = root.as_obj()?;
+    let preset = obj.get("preset").ok_or("replay missing preset")?.as_str()?;
+    let mut mods = BTreeSet::new();
+    if let Some(m_arr) = obj.get("mods") {
+        for mv in m_arr.as_arr()? { mods.insert(mv.as_str()?.to_owned()); }
+    }
+    let mut w = match obj.get("blueprint_raw").and_then(|v| v.as_str().ok()) {
+        Some(bp_raw) => PhysicsWorld::from_blueprint_json(bp_raw, mods)?,
+        None => PhysicsWorld::from_preset(preset, mods),
+    };
+    let f_arr = obj.get("frames").ok_or("replay missing frames")?.as_arr()?;
+    if f_arr.len() > MAX_REPLAY_FRAMES {
+        return Err(format!("replay has {} frames (max {MAX_REPLAY_FRAMES})", f_arr.len()));
+    }
+    let drive_ov = ov.drive_override;
+    let sw_at = ov.shockwave_at;
+    w.overrides = ov;
+    let total = f_arr.len();
+    let limit = at_frame.min(total);
+    for (idx, fv) in f_arr.iter().take(limit).enumerate() {
+        let fm = fv.as_obj()?;
+        let steps = fm.get("s").and_then(|v| v.as_u64().ok()).unwrap_or(2).min(4) as usize;
+        if let Some(mt) = fm.get("mt").and_then(|v| v.as_str().ok()) {
+            if !w.active_mods.remove(mt) { w.active_mods.insert(mt.to_owned()); }
+        }
+        if steps == 0 { continue; }
+        let drive = drive_ov.unwrap_or(fm.get("d").and_then(|v| v.as_f64().ok()).unwrap_or(0.0).round() as i32);
+        if !(-1..=1).contains(&drive) { return Err(format!("invalid drive value {drive}")); }
+        let sw = fm.get("sw").and_then(|v| v.as_bool().ok()).unwrap_or(false) || sw_at == Some(idx);
+        if let Some(gi_v) = fm.get("gi") {
+            let gi = gi_v.as_u64()? as usize;
+            let gx = fm.get("gx").ok_or("grab missing gx")?.as_f64()?;
+            let gy = fm.get("gy").ok_or("grab missing gy")?.as_f64()?;
+            if gi >= w.nodes.len() || !gx.is_finite() || !gy.is_finite() {
+                return Err("invalid grab frame".into());
+            }
+            w.grab_idx = Some(gi); w.grab_x = gx; w.grab_y = gy;
+        } else {
+            w.grab_idx = None;
+        }
+        w.step(steps, drive, sw);
+    }
+    Ok((w, limit, total))
 }
 
 pub(crate) fn verify_replay_json(raw: &str) -> Result<ReplayVerification, String> {
@@ -695,5 +877,40 @@ mod tests {
         let tv = verify_replay_json(&tampered).unwrap();
         assert!(tv.matched == false);
         assert!(verify_replay_json("{\"preset\":\"buggy\"}").is_err());
+    }
+
+    #[test]
+    fn snapshot_at_and_live_set_overrides_are_deterministic_and_clamped() {
+        let mut ov = SimOverrides::default();
+        ov.apply_kv("gravity=170").unwrap();
+        ov.apply_kv("torque=2.5").unwrap();
+        ov.apply_kv("strain_mult=0.4").unwrap();
+        ov.apply_kv("shockwave_at=2").unwrap();
+        assert!(ov.apply_kv("gravity=-5").is_err());
+        assert!(ov.apply_kv("gravity=NaN").is_err());
+        assert!(ov.apply_kv("bogus=1").is_err());
+
+        let w1 = snapshot_preset_at("bridge", BTreeSet::new(), 24, ov.clone());
+        let w2 = snapshot_preset_at("bridge", BTreeSet::new(), 24, ov);
+        assert_eq!(w1.state_digest(), w2.state_digest(), "--at snapshot must be bit-deterministic");
+        assert!(w1.broken_count > 0, "fragile strain_mult + shockwave_at should snap bridge beams");
+        let svg = w1.to_svg(24, 24);
+        assert!(svg.starts_with("<svg ") && svg.contains("RUSTYBLOOD") && svg.contains("gravity=170.0"));
+
+        let mut rec = ReplayRecorder::for_preset("buggy", BTreeSet::new());
+        let mut live = PhysicsWorld::from_preset("buggy", BTreeSet::new());
+        for i in 0..10 {
+            live.step(2, 1, i == 3);
+            rec.record(InputFrame { steps: 2, drive: 1, shockwave: i == 3, grab: None, mod_toggle: None });
+        }
+        let mid_digest = {
+            let mut m = PhysicsWorld::from_preset("buggy", BTreeSet::new());
+            for i in 0..5 { m.step(2, 1, i == 3); }
+            m.state_digest()
+        };
+        let rj = rec.to_json(&live.state_digest());
+        let (snapped, at, tot) = snapshot_replay_at(&rj, 5, SimOverrides::default()).unwrap();
+        assert_eq!((at, tot), (5, 10));
+        assert_eq!(snapped.state_digest(), mid_digest);
     }
 }
